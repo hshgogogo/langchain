@@ -9,6 +9,7 @@ from typing import (
 from typing import TypedDict as TypingTypedDict
 
 import pytest
+import typing_extensions
 from pydantic import BaseModel as BaseModelV2Maybe  # pydantic: ignore
 from pydantic import Field as FieldV2Maybe  # pydantic: ignore
 from typing_extensions import TypedDict as ExtensionsTypedDict
@@ -34,6 +35,10 @@ from langchain_core.utils.function_calling import (
     convert_to_openai_function,
     tool_example_to_messages,
 )
+
+NOT_REQUIRED_TYPES = [typing_extensions.NotRequired]
+if hasattr(typing, "NotRequired"):
+    NOT_REQUIRED_TYPES.append(typing.NotRequired)
 
 
 @pytest.fixture
@@ -1044,6 +1049,24 @@ def test__convert_typed_dict_to_openai_function_fail(typed_dict: type) -> None:
     # Error should be raised since we're using v1 code path here
     with pytest.raises(TypeError):
         _convert_typed_dict_to_openai_function(Tool)
+
+
+@pytest.mark.parametrize("typed_dict", [ExtensionsTypedDict, TypingTypedDict])
+@pytest.mark.parametrize(
+    "not_required", NOT_REQUIRED_TYPES, ids=lambda value: value.__module__
+)
+def test_convert_to_openai_function_typed_dict_not_required(
+    typed_dict: type, not_required: Any
+) -> None:
+    class Tool(typed_dict):  # type: ignore[misc]
+        required_field: str
+        optional_field: not_required[str]  # type: ignore[index, valid-type]
+
+    actual = convert_to_openai_function(Tool)
+
+    assert actual["parameters"]["properties"]["required_field"] == {"type": "string"}
+    assert actual["parameters"]["properties"]["optional_field"] == {"type": "string"}
+    assert actual["parameters"]["required"] == ["required_field"]
 
 
 def test_convert_union_type() -> None:

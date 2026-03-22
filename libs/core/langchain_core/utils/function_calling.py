@@ -62,6 +62,23 @@ _ORIGIN_MAP: dict[type, Any] = {
 if hasattr(types, "UnionType"):
     _ORIGIN_MAP[types.UnionType] = Union
 
+_NOT_REQUIRED_ORIGINS = tuple(
+    origin
+    for origin in (
+        getattr(typing, "NotRequired", None),
+        getattr(typing_extensions, "NotRequired", None),
+    )
+    if origin is not None
+)
+_REQUIRED_ORIGINS = tuple(
+    origin
+    for origin in (
+        getattr(typing, "Required", None),
+        getattr(typing_extensions, "Required", None),
+    )
+    if origin is not None
+)
+
 
 class FunctionDescription(TypedDict):
     """Representation of a callable function to send to an LLM."""
@@ -279,8 +296,10 @@ def _convert_any_typed_dicts_to_pydantic(
         description, arg_descriptions = _parse_google_docstring(
             docstring, list(annotations_)
         )
+        required_keys = getattr(typed_dict, "__required_keys__", frozenset(annotations_))
         fields: dict = {}
         for arg, arg_type in annotations_.items():
+            is_required = arg in required_keys
             if get_origin(arg_type) in {Annotated, typing_extensions.Annotated}:
                 annotated_args = get_args(arg_type)
                 new_arg_type = _convert_any_typed_dicts_to_pydantic(
@@ -289,6 +308,8 @@ def _convert_any_typed_dicts_to_pydantic(
                 field_kwargs = dict(
                     zip(("default", "description"), annotated_args[1:], strict=False)
                 )
+                if "default" not in field_kwargs:
+                    field_kwargs["default"] = ... if is_required else None
                 if (field_desc := field_kwargs.get("description")) and not isinstance(
                     field_desc, str
                 ):
@@ -305,7 +326,7 @@ def _convert_any_typed_dicts_to_pydantic(
                 new_arg_type = _convert_any_typed_dicts_to_pydantic(
                     arg_type, depth=depth + 1, visited=visited
                 )
-                field_kwargs = {"default": ...}
+                field_kwargs = {"default": ... if is_required else None}
                 if arg_desc := arg_descriptions.get(arg):
                     field_kwargs["description"] = arg_desc
                 fields[arg] = (new_arg_type, Field_v1(**field_kwargs))
@@ -316,6 +337,10 @@ def _convert_any_typed_dicts_to_pydantic(
         visited[typed_dict] = model
         return model
     if (origin := get_origin(type_)) and (type_args := get_args(type_)):
+        if origin in _NOT_REQUIRED_ORIGINS or origin in _REQUIRED_ORIGINS:
+            return _convert_any_typed_dicts_to_pydantic(
+                type_args[0], depth=depth + 1, visited=visited
+            )
         subscriptable_origin = _py_38_safe_origin(origin)
         type_args = tuple(
             _convert_any_typed_dicts_to_pydantic(arg, depth=depth + 1, visited=visited)
